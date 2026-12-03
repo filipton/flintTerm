@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Autorenew
@@ -65,6 +66,7 @@ import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -237,7 +239,7 @@ fun KeysScreen(nav: NavController) {
         val id = identities.firstOrNull { it.id == opened.id } ?: opened
         val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { detail = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconTile(Icons.Rounded.Key, HostAccents[Math.floorMod(id.id.hashCode(), HostAccents.size)], size = 44, corner = 14)
                     Spacer(Modifier.width(14.dp))
@@ -390,7 +392,7 @@ fun KeysScreen(nav: NavController) {
         var requireAuth by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         ModalBottomSheet(onDismissRequest = { showGenerate = false }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(stringResource(R.string.keysscreen_generate_key), style = MaterialTheme.typography.titleLarge)
                 Field(name, { name = it }, stringResource(R.string.keysscreen_name_comment))
                 Segmented(listOf("Ed25519", "ECDSA", "RSA 4096", stringResource(R.string.keysscreen_in_the_chip)), alg) { alg = it }
@@ -481,10 +483,13 @@ fun KeysScreen(nav: NavController) {
         var name by remember { mutableStateOf("imported key") }
         var passphrase by remember { mutableStateOf("") }
         val encrypted = text.contains("ENCRYPTED") || text.contains("bcrypt")
+        // Scrolls because the sheet pads itself above the keyboard: on a phone
+        // the name and passphrase fields alone fill what is left, and the Import
+        // button used to sit under the keyboard with no way to reach it.
         ModalBottomSheet(onDismissRequest = { importText = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(stringResource(R.string.keysscreen_import_key), style = MaterialTheme.typography.titleLarge)
-                Text(text.lineSequence().firstOrNull().orEmpty(), style = CodeStyle.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text.lineSequence().firstOrNull().orEmpty(), style = CodeStyle.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Field(name, { name = it }, "Name")
                 Field(
                     passphrase, { passphrase = it }, if (encrypted) "Passphrase" else stringResource(R.string.keysscreen_passphrase_if_any),
@@ -526,7 +531,7 @@ fun KeysScreen(nav: NavController) {
             }
         }
         ModalBottomSheet(onDismissRequest = { certFor = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(stringResource(R.string.keysscreen_certificate_for, id.name), style = MaterialTheme.typography.titleLarge)
                 Text(
                     stringResource(R.string.keysscreen_paste_the_certificate_your_ca_issued_for_this_ke),
@@ -659,7 +664,7 @@ private fun SecurityKeySheet(onDismiss: () -> Unit, onEnrolled: (Identity) -> Un
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(stringResource(R.string.keysscreen_add_a_security_key), style = MaterialTheme.typography.titleLarge)
             Text(
                 stringResource(R.string.keysscreen_the_private_key_is_made_on_the_token_and_stays_t),
