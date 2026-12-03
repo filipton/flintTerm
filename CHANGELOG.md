@@ -6,6 +6,21 @@ the history cannot drift apart. Versions follow [semantic versioning](https://se
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-03
+
+### Added
+
+- Post-quantum ssh-mldsa44-ed25519 login keys
+- More key types to make, and P-256 keys can move to the keystore
+
+### Fixed
+
+- Key sheets scroll, so Import is never stuck under the keyboard
+
+### Build
+
+- Every dependency on its newest release, Tailscale 1.106
+
 ## [0.1.8] - 2026-11-13
 
 ### Fixed
