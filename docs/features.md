@@ -17,8 +17,9 @@ Everything the app does. The short list is in the [README](../README.md).
 
 ## Connecting
 
-- **Auth**: password, keys (Ed25519, ECDSA or RSA, made on the phone or imported), and whatever the
-  server asks during login: a one-time code, a 2FA challenge, an expired password to change.
+- **Auth**: password, keys (Ed25519, post-quantum, ECDSA or RSA, made on the phone or imported), and
+  whatever the server asks during login: a one-time code, a 2FA challenge, an expired password to
+  change.
 - **Host keys** are checked against a known-hosts store, with a fingerprint prompt for new ones.
 - **Accounts** are a username plus key or password that many hosts share, so a rotated key is
   changed in one place.
@@ -91,9 +92,16 @@ Everything the app does. The short list is in the [README](../README.md).
 
 - **Post-quantum key exchange** (`mlkem768x25519-sha256`) is offered first. Servers older than
   OpenSSH 9.9 fall back to curve25519. The agreed algorithm is shown in the connection details.
+- **Post-quantum login keys** (`ssh-mldsa44-ed25519`): ML-DSA-44 and Ed25519 sign together, and a
+  forger has to break both. Generate one under Keys, or import one from `ssh-keygen -t
+  mldsa44-ed25519`; the files are interchangeable with OpenSSH's. Servers need OpenSSH 10.6 or later;
+  older ones refuse the key at login, so keep a second key for them. Agent forwarding signs with it
+  too. The key-library change that lets russh carry it lives in `vendor/ssh-key`.
 - **Keystore keys** live in the phone's hardware (StrongBox where there is one). The app can sign
   with them but never read them, so they can't be backed up or copied, and can refuse to work while
-  the phone is locked.
+  the phone is locked. An ECDSA P-256 key from a file can move into the keystore, when imported or
+  later from its details; the keystore takes no other kind, so Ed25519, RSA and post-quantum keys
+  stay files sealed with a keystore key.
 - **FIDO2 security keys** over USB or NFC (`sk-ssh-ed25519` and `sk-ecdsa`), PIN included. Every
   login asks for a touch. Not yet tested against real hardware.
 - **OpenSSH certificates**: paste the `-cert-v01` line and the key uses it. The app shows who it's

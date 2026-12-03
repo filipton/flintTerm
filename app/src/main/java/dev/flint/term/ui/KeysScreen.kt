@@ -9,6 +9,15 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import dev.flint.term.core.p256Parts
+import dev.flint.term.core.KeyInfo
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +43,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Security
@@ -105,6 +115,8 @@ fun KeysScreen(nav: NavController) {
     var detail by remember { mutableStateOf<Identity?>(null) }
     var installTarget by remember { mutableStateOf<Pair<dev.flint.term.data.Host, Identity>?>(null) }
     var pickHostFor by remember { mutableStateOf<Identity?>(null) }
+    /** A file key whose move into the keystore is waiting on a yes. */
+    var moveToKeystore by remember { mutableStateOf<Identity?>(null) }
     /** The key a certificate is being attached to, and the text so far. */
     var certFor by remember { mutableStateOf<Identity?>(null) }
     var certText by remember { mutableStateOf("") }
@@ -337,6 +349,15 @@ fun KeysScreen(nav: NavController) {
                         Text(stringResource(R.string.keysscreen_replace_this_key_everywhere))
                     }
                 }
+                // A P-256 key that arrived as a file can still go where a key
+                // made in the keystore would have been.
+                if (!id.hardware && !id.securityKey && id.publicKey.startsWith(HardwareKeys.SSH_TYPE + " ")) {
+                    TextButton(onClick = { moveToKeystore = id; detail = null }, Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Memory, null, Modifier.width(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.keysscreen_move_into_the_keystore))
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 TextButton(onClick = { app.store.deleteIdentity(id.id); detail = null }, Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.Delete, null, Modifier.width(18.dp), tint = MaterialTheme.colorScheme.error)
@@ -345,6 +366,37 @@ fun KeysScreen(nav: NavController) {
                 }
             }
         }
+    }
+
+    moveToKeystore?.let { id ->
+        var requireAuth by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+        // Asked first because it cannot be undone: once the keystore has the
+        // key, nothing can read it back out, this app included.
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!busy) moveToKeystore = null },
+            title = { Text(stringResource(R.string.keysscreen_move_into_the_keystore_title, id.name)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.keysscreen_move_into_the_keystore_detail))
+                    AskEachUse(requireAuth) { requireAuth = it }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch(Dispatchers.IO) {
+                        val result = runCatching { moveIntoKeystore(id, requireAuth) }
+                        withContext(Dispatchers.Main) {
+                            result
+                                .onSuccess { app.store.upsertIdentity(it); moveToKeystore = null }
+                                .onFailure { busy = false; Toast.makeText(context, it.message ?: "the keystore would not take the key", Toast.LENGTH_LONG).show() }
+                        }
+                    }
+                }) { Text(stringResource(R.string.keysscreen_move)) }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { moveToKeystore = null }) { Text(stringResource(R.string.keysscreen_cancel)) } },
+        )
     }
 
     pickHostFor?.let { id ->
@@ -387,7 +439,9 @@ fun KeysScreen(nav: NavController) {
     if (showGenerate) {
         val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var name by remember { mutableStateOf("android-${android.os.Build.MODEL.lowercase().replace(' ', '-')}") }
-        var alg by remember { mutableStateOf(0) }
+        var kind by remember { mutableStateOf(NewKeyKind.Ed25519) }
+        var curve by remember { mutableStateOf(0) }
+        var rsaSize by remember { mutableStateOf(2) }
         var passphrase by remember { mutableStateOf("") }
         var requireAuth by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
@@ -395,21 +449,36 @@ fun KeysScreen(nav: NavController) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(stringResource(R.string.keysscreen_generate_key), style = MaterialTheme.typography.titleLarge)
                 Field(name, { name = it }, stringResource(R.string.keysscreen_name_comment))
-                Segmented(listOf("Ed25519", "ECDSA", "RSA 4096", stringResource(R.string.keysscreen_in_the_chip)), alg) { alg = it }
-                Text(
-                    when (alg) {
-                        0 -> stringResource(R.string.keysscreen_modern_fast_and_small_use_this_unless_the_server)
-                        1 -> stringResource(R.string.keysscreen_nist_p_256_broad_compatibility)
-                        2 -> stringResource(R.string.keysscreen_largest_keys_works_with_older_servers)
-                        // The honest trade: safest against a stolen phone, and
-                        // impossible to move to another one.
-                        else -> stringResource(R.string.keysscreen_made_inside_this_device_s_keystore_and_never_rea)
-                    },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // A list rather than a row of tabs: five kinds do not fit across a
+                // phone, and each needs its one line of why.
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NewKeyKind.entries.forEach { k ->
+                        KindChoice(stringResource(k.title), stringResource(k.summary), selected = kind == k, onClick = { kind = k }) {
+                            when (k) {
+                                NewKeyKind.Ecdsa -> Segmented(EC_CURVES.map { it.first }, curve) { curve = it }
+                                NewKeyKind.Rsa -> Segmented(RSA_SIZES.map { it.first }, rsaSize) { rsaSize = it }
+                                else -> {}
+                            }
+                        }
+                    }
+                }
+                when (kind) {
+                    // Said up front, because the failure it avoids is a key that
+                    // installs fine and is then refused at login.
+                    NewKeyKind.PostQuantum -> stringResource(R.string.keysscreen_post_quantum_description)
+                    // The honest trade: safest against a stolen phone, and
+                    // impossible to move to another one.
+                    NewKeyKind.Keystore -> stringResource(R.string.keysscreen_made_inside_this_device_s_keystore_and_never_rea)
+                    // A line, not a warning dialog: these are fine today, Ed25519
+                    // is no different from the other two, and most servers cannot
+                    // take the post-quantum key yet, so a nag would be wrong more
+                    // often than right. The connection itself is already
+                    // post-quantum through the key exchange.
+                    else -> stringResource(R.string.keysscreen_classical_note)
+                }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 // A keystore key has no passphrase to protect: the hardware is
                 // what protects it.
-                if (alg != 3) {
+                if (kind != NewKeyKind.Keystore) {
                     Field(
                         passphrase, { passphrase = it }, stringResource(R.string.keysscreen_passphrase_optional),
                         visualTransformation = PasswordVisualTransformation(),
@@ -418,17 +487,7 @@ fun KeysScreen(nav: NavController) {
                 } else {
                     // Offered here because here is the only place it can be:
                     // the keystore fixes this when it creates the key.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.keysscreen_ask_before_every_use), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                stringResource(R.string.keysscreen_a_fingerprint_face_or_the_screen_lock_for_each_s),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        AppSwitch(requireAuth, { requireAuth = it })
-                    }
+                    AskEachUse(requireAuth) { requireAuth = it }
                 }
                 Button(
                     enabled = name.isNotBlank() && !busy,
@@ -436,22 +495,10 @@ fun KeysScreen(nav: NavController) {
                         busy = true
                         scope.launch(Dispatchers.IO) {
                             try {
-                                if (alg == 3) {
+                                if (kind == NewKeyKind.Keystore) {
                                     val identity = Identity(name = name.trim(), hardware = true)
                                     val info = HardwareKeys.generate(identity.id, requireAuth)
-                                    app.store.upsertIdentity(
-                                        identity.copy(
-                                            publicKey = HardwareKeys.openSshPublicKey(identity.id, identity.name.ifBlank { "flintterm" }),
-                                            fingerprint = HardwareKeys.fingerprint(identity.id),
-                                            backing = when (info.backing) {
-                                                HardwareKeys.Backing.StrongBox -> "StrongBox"
-                                                HardwareKeys.Backing.TrustedEnvironment -> "Secure hardware"
-                                                HardwareKeys.Backing.Software -> "Keystore (software)"
-                                            } + if (info.onlyWhileUnlocked) ", unlocked only" else "",
-                                            // What the keystore granted, not what was asked for.
-                                            requireAuth = info.userAuthRequired,
-                                        ),
-                                    )
+                                    app.store.upsertIdentity(keystoreIdentity(identity, info))
                                     if (requireAuth && !info.userAuthRequired) {
                                         withContext(Dispatchers.Main) {
                                             Toast.makeText(
@@ -462,7 +509,12 @@ fun KeysScreen(nav: NavController) {
                                         }
                                     }
                                 } else {
-                                    val algo = when (alg) { 0 -> KeyAlgorithm.ED25519; 1 -> KeyAlgorithm.ECDSA_P256; else -> KeyAlgorithm.RSA4096 }
+                                    val algo = when (kind) {
+                                        NewKeyKind.PostQuantum -> KeyAlgorithm.ML_DSA44_ED25519
+                                        NewKeyKind.Ecdsa -> EC_CURVES[curve].second
+                                        NewKeyKind.Rsa -> RSA_SIZES[rsaSize].second
+                                        else -> KeyAlgorithm.ED25519
+                                    }
                                     val k = generateKey(algo, name.trim(), passphrase.ifEmpty { null })
                                     app.store.upsertIdentity(Identity(name = name.trim(), privateKey = k.privateKey, publicKey = k.publicKey, fingerprint = k.fingerprint, passphrase = passphrase))
                                 }
@@ -473,7 +525,7 @@ fun KeysScreen(nav: NavController) {
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (busy) "Generating…" else "Generate") }
+                ) { Text(if (busy) stringResource(R.string.keysscreen_generating) else stringResource(R.string.keysscreen_generate)) }
             }
         }
     }
@@ -482,28 +534,68 @@ fun KeysScreen(nav: NavController) {
         val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var name by remember { mutableStateOf("imported key") }
         var passphrase by remember { mutableStateOf("") }
+        var intoKeystore by remember { mutableStateOf(true) }
+        var requireAuth by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(false) }
+        /** What the file turned out to be, once it opens with the passphrase so far. */
+        var parsed by remember { mutableStateOf<KeyInfo?>(null) }
         val encrypted = text.contains("ENCRYPTED") || text.contains("bcrypt")
+        LaunchedEffect(text, passphrase) {
+            parsed = withContext(Dispatchers.IO) { runCatching { inspectKey(text, passphrase.ifEmpty { null }) }.getOrNull() }
+        }
+        val keyType = parsed?.publicKey?.substringBefore(' ')
+        val keystoreCan = keyType == HardwareKeys.SSH_TYPE
         // Scrolls because the sheet pads itself above the keyboard: on a phone
         // the name and passphrase fields alone fill what is left, and the Import
         // button used to sit under the keyboard with no way to reach it.
-        ModalBottomSheet(onDismissRequest = { importText = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        ModalBottomSheet(onDismissRequest = { if (!busy) importText = null }, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(stringResource(R.string.keysscreen_import_key), style = MaterialTheme.typography.titleLarge)
-                Text(text.lineSequence().firstOrNull().orEmpty(), style = CodeStyle.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    parsed?.let { "$keyType  ${it.fingerprint.removePrefix("SHA256:").take(16)}…" } ?: text.lineSequence().firstOrNull().orEmpty(),
+                    style = CodeStyle.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 Field(name, { name = it }, "Name")
                 Field(
                     passphrase, { passphrase = it }, if (encrypted) "Passphrase" else stringResource(R.string.keysscreen_passphrase_if_any),
                     visualTransformation = PasswordVisualTransformation(),
                     autofill = ContentType.Password,
                 )
-                Button(enabled = name.isNotBlank(), onClick = {
+                if (keystoreCan) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.keysscreen_move_into_the_keystore), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                stringResource(R.string.keysscreen_move_into_the_keystore_detail),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        AppSwitch(intoKeystore, { intoKeystore = it })
+                    }
+                    if (intoKeystore) AskEachUse(requireAuth) { requireAuth = it }
+                } else if (parsed != null) {
+                    // Said, not hidden: someone who came here to get a key off
+                    // the filesystem should know why this one cannot go.
+                    Text(
+                        stringResource(R.string.keysscreen_only_p256_into_the_keystore),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(enabled = name.isNotBlank() && !busy, onClick = {
+                    busy = true
                     scope.launch(Dispatchers.IO) {
                         try {
                             val k = inspectKey(text, passphrase.ifEmpty { null })
-                            app.store.upsertIdentity(Identity(name = name.trim(), privateKey = text, publicKey = k.publicKey, fingerprint = k.fingerprint, passphrase = passphrase))
+                            val identity = Identity(name = name.trim(), privateKey = text, publicKey = k.publicKey, fingerprint = k.fingerprint, passphrase = passphrase)
+                            app.store.upsertIdentity(
+                                if (keystoreCan && intoKeystore) moveIntoKeystore(identity, requireAuth) else identity,
+                            )
                             withContext(Dispatchers.Main) { importText = null }
                         } catch (e: CoreException) {
-                            withContext(Dispatchers.Main) { Toast.makeText(context, context.getString(R.string.keysscreen_invalid_key, e.message), Toast.LENGTH_LONG).show() }
+                            withContext(Dispatchers.Main) { busy = false; Toast.makeText(context, context.getString(R.string.keysscreen_invalid_key, e.message), Toast.LENGTH_LONG).show() }
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main) { busy = false; Toast.makeText(context, e.message ?: "could not import the key", Toast.LENGTH_LONG).show() }
                         }
                     }
                 }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.keysscreen_import)) }
@@ -554,6 +646,102 @@ fun KeysScreen(nav: NavController) {
             }
         }
     }
+}
+
+/** What the Generate sheet can make, in the order it offers them. */
+private enum class NewKeyKind(val title: Int, val summary: Int) {
+    Ed25519(R.string.keysscreen_kind_ed25519, R.string.keysscreen_kind_ed25519_summary),
+    PostQuantum(R.string.keysscreen_kind_post_quantum, R.string.keysscreen_kind_post_quantum_summary),
+    Ecdsa(R.string.keysscreen_kind_ecdsa, R.string.keysscreen_kind_ecdsa_summary),
+    Rsa(R.string.keysscreen_kind_rsa, R.string.keysscreen_kind_rsa_summary),
+    Keystore(R.string.keysscreen_kind_keystore, R.string.keysscreen_kind_keystore_summary),
+}
+
+private val EC_CURVES = listOf("P-256" to KeyAlgorithm.ECDSA_P256, "P-384" to KeyAlgorithm.ECDSA_P384, "P-521" to KeyAlgorithm.ECDSA_P521)
+private val RSA_SIZES = listOf("2048" to KeyAlgorithm.RSA2048, "3072" to KeyAlgorithm.RSA3072, "4096" to KeyAlgorithm.RSA4096)
+
+/**
+ * One kind of key in the Generate sheet: a card that fills in when chosen,
+ * with any further choice for that kind (a curve, a size) inside it, so the
+ * extra controls are only on screen for the kind they belong to.
+ */
+@Composable
+private fun KindChoice(title: String, summary: String, selected: Boolean, onClick: () -> Unit, extra: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(12.dp))
+            Icon(
+                if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null, Modifier.size(22.dp),
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+            )
+        }
+        if (selected) {
+            Box(Modifier.padding(top = 10.dp)) { extra() }
+        }
+    }
+}
+
+/** The switch for a keystore key that wants the person there for every signature. */
+@Composable
+private fun AskEachUse(checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.keysscreen_ask_before_every_use), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.keysscreen_a_fingerprint_face_or_the_screen_lock_for_each_s),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        AppSwitch(checked, onChange)
+    }
+}
+
+/** An identity for a key the keystore now holds, described by what it granted. */
+internal fun keystoreIdentity(identity: Identity, info: HardwareKeys.Info): Identity = identity.copy(
+    hardware = true,
+    privateKey = "",
+    passphrase = "",
+    publicKey = HardwareKeys.openSshPublicKey(identity.id, identity.name.ifBlank { "flintterm" }),
+    fingerprint = HardwareKeys.fingerprint(identity.id),
+    backing = when (info.backing) {
+        HardwareKeys.Backing.StrongBox -> "StrongBox"
+        HardwareKeys.Backing.TrustedEnvironment -> "Secure hardware"
+        HardwareKeys.Backing.Software -> "Keystore (software)"
+    } + if (info.onlyWhileUnlocked) ", unlocked only" else "",
+    // What the keystore granted, not what was asked for.
+    requireAuth = info.userAuthRequired,
+)
+
+/**
+ * Move a P-256 file key into the keystore, keeping its id so every host and
+ * account that uses it carries on doing so. The file copy is dropped from the
+ * identity; the keystore copy has to be the same key, checked by fingerprint,
+ * or nothing changes.
+ */
+internal fun moveIntoKeystore(identity: Identity, requireAuth: Boolean): Identity {
+    val parts = p256Parts(identity.privateKey, identity.passphrase.ifEmpty { null })
+        ?: throw IllegalArgumentException("only ECDSA P-256 keys can go into the keystore")
+    val info = HardwareKeys.import(identity.id, parts.scalar, parts.point, requireAuth)
+    val moved = keystoreIdentity(identity, info)
+    if (moved.fingerprint != identity.fingerprint) {
+        HardwareKeys.delete(identity.id)
+        throw IllegalStateException("the keystore holds a different key than the file; nothing was changed")
+    }
+    return moved
 }
 
 /**

@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProtection
 import android.util.Base64
 import android.util.Log
 import dev.flint.term.core.CoreException
@@ -16,8 +17,16 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
+import java.security.AlgorithmParameters
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPrivateKeySpec
+import java.security.spec.ECPublicKeySpec
+import java.math.BigInteger
 
 /**
  * SSH keys that live in the phone's keystore and cannot be read out.
@@ -121,6 +130,92 @@ object HardwareKeys {
             }
         }
         throw last ?: IllegalStateException("the keystore would not create a key")
+    }
+
+    /**
+     * Move an existing P-256 key into the keystore under [id].
+     *
+     * The same ladder as [generate], so an imported key gets the strongest home
+     * this phone has. The keystore takes a private key only with a certificate
+     * for it, and SSH has none, so a self-signed one is made here; nothing ever
+     * reads it but the keystore's check that it matches the key.
+     *
+     * The caller still holds the key it came from and should drop it: the point
+     * of importing is that afterwards the only copy this app has is one it
+     * cannot read.
+     */
+    @SuppressLint("NewApi")
+    fun import(id: String, scalar: ByteArray, point: ByteArray, requireAuth: Boolean = false): Info {
+        require(scalar.size == 32 && point.size == 65 && point[0] == 0x04.toByte()) { "not a P-256 key" }
+        val params = AlgorithmParameters.getInstance("EC").run {
+            init(ECGenParameterSpec("secp256r1"))
+            getParameterSpec(ECParameterSpec::class.java)
+        }
+        val factory = KeyFactory.getInstance("EC")
+        val private = factory.generatePrivate(ECPrivateKeySpec(BigInteger(1, scalar), params))
+        val public = factory.generatePublic(
+            ECPublicKeySpec(ECPoint(BigInteger(1, point.copyOfRange(1, 33)), BigInteger(1, point.copyOfRange(33, 65))), params),
+        )
+        val chain = arrayOf(selfSigned(private, public.encoded))
+        val alias = aliasFor(id)
+        var last: Exception? = null
+        for ((strongBox, whileUnlocked, userAuth) in ladder(Build.VERSION.SDK_INT, requireAuth)) {
+            try {
+                val protection = KeyProtection.Builder(KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .apply {
+                        if (strongBox) setIsStrongBoxBacked(true)
+                        if (whileUnlocked) setUnlockedDeviceRequired(true)
+                        if (userAuth) {
+                            setUserAuthenticationRequired(true)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                setUserAuthenticationValidityDurationSeconds(-1)
+                            }
+                        }
+                    }
+                    .build()
+                store().setEntry(alias, KeyStore.PrivateKeyEntry(private, chain), protection)
+                Log.i(TAG, "keystore key imported (strongbox=$strongBox, whileUnlocked=$whileUnlocked, userAuth=$userAuth)")
+                return Info(alias, backingOf(alias), whileUnlocked, userAuth)
+            } catch (e: Exception) {
+                Log.i(TAG, "keystore import (strongbox=$strongBox, whileUnlocked=$whileUnlocked, userAuth=$userAuth) refused: ${e.message}")
+                runCatching { store().deleteEntry(alias) }
+                last = e
+            }
+        }
+        throw last ?: IllegalStateException("the keystore would not take the key")
+    }
+
+    /**
+     * The smallest X.509 certificate the keystore will accept alongside a key:
+     * version 1, self-signed with ECDSA-SHA256, named "flintTerm".
+     */
+    private fun selfSigned(private: PrivateKey, spki: ByteArray): X509Certificate {
+        val sigAlg = der(0x30, der(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x04, 0x03, 0x02)))
+        val name = der(0x30, der(0x31, der(0x30, der(0x06, byteArrayOf(0x55, 0x04, 0x03)) + der(0x0C, "flintTerm".toByteArray()))))
+        val validity = der(0x30, der(0x17, "250101000000Z".toByteArray()) + der(0x17, "491231235959Z".toByteArray()))
+        val tbs = der(0x30, der(0x02, byteArrayOf(0x01)) + sigAlg + name + validity + name + spki)
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(private)
+            update(tbs)
+            sign()
+        }
+        val cert = der(0x30, tbs + sigAlg + der(0x03, byteArrayOf(0) + signature))
+        return CertificateFactory.getInstance("X.509").generateCertificate(cert.inputStream()) as X509Certificate
+    }
+
+    /** One DER TLV. */
+    private fun der(tag: Int, body: ByteArray): ByteArray {
+        val n = body.size
+        val length = when {
+            n < 0x80 -> byteArrayOf(n.toByte())
+            n < 0x100 -> byteArrayOf(0x81.toByte(), n.toByte())
+            else -> byteArrayOf(0x82.toByte(), (n ushr 8).toByte(), n.toByte())
+        }
+        return byteArrayOf(tag.toByte()) + length + body
     }
 
     /**

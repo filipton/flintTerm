@@ -53,7 +53,8 @@
 ## What it does
 
 - **SSH** with keys, passwords, keyboard-interactive and OpenSSH certificates. Post-quantum key
-  exchange is offered first.
+  exchange is offered first, and post-quantum login keys (`ssh-mldsa44-ed25519`) can be made on the
+  phone.
 - **Mosh**, written for this app rather than wrapped. Roaming and predictive echo, started over SSH,
   a jump host, WireGuard or a SOCKS5 proxy.
 - **Keys** on the phone, in the Android Keystore, or on a FIDO2 security key over USB or NFC.
