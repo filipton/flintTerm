@@ -98,6 +98,9 @@ Against a real sshd (see `crates/ssh-core/tests/integration.rs`):
 SSH_TEST_PORT=2222 SSH_TEST_KEY=~/.ssh/id_ed25519 cargo test -p ssh-core -p flintterm
 ```
 
+Add `SSH_TEST_PQ_KEY=<key from ssh-keygen -t mldsa44-ed25519>` to log in with a post-quantum key as
+well; the server must be OpenSSH 10.6 or later and authorize it.
+
 - **`ssh-core`** covers exec, a pty shell with resize, local and remote forwards, and an SFTP round
   trip.
 - **`flintterm`** covers every transport end to end: SSH, the local shell, Mosh (direct and through

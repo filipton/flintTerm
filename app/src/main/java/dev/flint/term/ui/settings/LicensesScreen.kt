@@ -31,6 +31,8 @@ private val CREDITS = listOf(
         Credit("tokio", "The async runtime everything in the core runs on", "MIT"),
         Credit("uniffi", "Generates the Kotlin bindings to the core, by Mozilla", "MPL-2.0"),
         Credit("ring", "Cryptography, by Brian Smith", "ISC and OpenSSL-style"),
+        Credit("ml-dsa", "Post-quantum signatures for ML-DSA keys, by RustCrypto", "Apache-2.0 or MIT"),
+        Credit("ssh-key", "SSH key formats, by RustCrypto, patched to name post-quantum keys", "Apache-2.0 or MIT"),
     ),
     "Android" to listOf(
         Credit("Jetpack Compose and Material 3", "The user interface toolkit", "Apache-2.0"),

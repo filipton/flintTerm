@@ -107,7 +107,13 @@ pub fn init_logging(verbose: bool) {
 pub enum KeyAlgorithm {
     Ed25519,
     EcdsaP256,
+    EcdsaP384,
+    EcdsaP521,
+    Rsa2048,
+    Rsa3072,
     Rsa4096,
+    /// `ssh-mldsa44-ed25519`: post-quantum, for OpenSSH 10.6 and later.
+    MlDsa44Ed25519,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -122,7 +128,12 @@ pub fn generate_key(algorithm: KeyAlgorithm, comment: String, passphrase: Option
     let alg = match algorithm {
         KeyAlgorithm::Ed25519 => ssh_core::keys::KeyAlgorithm::Ed25519,
         KeyAlgorithm::EcdsaP256 => ssh_core::keys::KeyAlgorithm::EcdsaP256,
+        KeyAlgorithm::EcdsaP384 => ssh_core::keys::KeyAlgorithm::EcdsaP384,
+        KeyAlgorithm::EcdsaP521 => ssh_core::keys::KeyAlgorithm::EcdsaP521,
+        KeyAlgorithm::Rsa2048 => ssh_core::keys::KeyAlgorithm::Rsa2048,
+        KeyAlgorithm::Rsa3072 => ssh_core::keys::KeyAlgorithm::Rsa3072,
         KeyAlgorithm::Rsa4096 => ssh_core::keys::KeyAlgorithm::Rsa4096,
+        KeyAlgorithm::MlDsa44Ed25519 => ssh_core::keys::KeyAlgorithm::MlDsa44Ed25519,
     };
     let k = ssh_core::keys::generate(alg, &comment, passphrase.as_deref())?;
     Ok(KeyInfo { private_key: k.private_key, public_key: k.public_key, fingerprint: k.fingerprint })
@@ -132,6 +143,22 @@ pub fn generate_key(algorithm: KeyAlgorithm, comment: String, passphrase: Option
 pub fn inspect_key(private_key: String, passphrase: Option<String>) -> Result<KeyInfo, CoreError> {
     let k = ssh_core::keys::inspect(&private_key, passphrase.as_deref())?;
     Ok(KeyInfo { private_key: k.private_key, public_key: k.public_key, fingerprint: k.fingerprint })
+}
+
+/// A P-256 key's raw numbers, which is what Android's keystore needs to import it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct P256Parts {
+    /// The 32-byte private scalar.
+    pub scalar: Vec<u8>,
+    /// The public point, uncompressed: `0x04 ‖ X ‖ Y`.
+    pub point: Vec<u8>,
+}
+
+/// The parts of `private_key` if it is a P-256 key, the only kind the keystore
+/// takes; `None` for any other kind.
+#[uniffi::export]
+pub fn p256_parts(private_key: String, passphrase: Option<String>) -> Result<Option<P256Parts>, CoreError> {
+    Ok(ssh_core::keys::p256_parts(&private_key, passphrase.as_deref())?.map(|(scalar, point)| P256Parts { scalar, point }))
 }
 
 /// Whether a certificate's window contains the moment it was read.

@@ -171,6 +171,10 @@ fn sign(key: &PrivateKey, data: &[u8], flags: u32) -> Option<(String, Vec<u8>)> 
                 Some(("rsa-sha2-512".into(), RsaEnc::to_vec(&sig)))
             }
         }
+        _ if crate::pq::is_hybrid(&key.algorithm()) => {
+            let hybrid = crate::pq::HybridKey::from_private_key(key).ok()?;
+            Some((crate::pq::ALGORITHM.into(), hybrid.sign_raw(data).ok()?))
+        }
         _ => {
             let sig: ssh_key::Signature = key.try_sign(data).ok()?;
             Some((sig.algorithm().to_string(), sig.as_bytes().to_vec()))

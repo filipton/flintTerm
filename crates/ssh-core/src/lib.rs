@@ -6,6 +6,7 @@ pub mod cert;
 pub mod forward;
 pub mod keepalive;
 pub mod keys;
+pub mod pq;
 pub mod proxy;
 pub mod sftp;
 pub mod sk;
@@ -644,6 +645,13 @@ impl SshClient {
             }
             Auth::Key { private_key, passphrase, certificate } => {
                 let key = Arc::new(russh::keys::decode_secret_key(private_key, passphrase.as_deref())?);
+                // russh can carry this key type but not sign with it, so the
+                // signing is done here and handed over the way the keystore's is.
+                if pq::is_hybrid(&key.algorithm()) {
+                    let signer = pq::HybridSigner::new(pq::HybridKey::from_private_key(&key)?, &key.comment().to_string())?;
+                    let external = Auth::External { signer: Arc::new(signer), certificate: certificate.clone() };
+                    return Box::pin(Self::try_auth(handle, user, &external, prompter)).await;
+                }
                 if let Some(text) = certificate.as_deref() {
                     let cert = cert::parse(text)?;
                     note_certificate(&cert);

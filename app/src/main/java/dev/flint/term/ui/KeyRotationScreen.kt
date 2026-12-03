@@ -259,6 +259,9 @@ private suspend fun replacement(old: Identity, name: String): Identity = withCon
         val algorithm = when (old.publicKey.substringBefore(' ')) {
             "ssh-ed25519" -> KeyAlgorithm.ED25519
             "ecdsa-sha2-nistp256" -> KeyAlgorithm.ECDSA_P256
+            "ssh-mldsa44-ed25519" -> KeyAlgorithm.ML_DSA44_ED25519
+            "ecdsa-sha2-nistp384" -> KeyAlgorithm.ECDSA_P384
+            "ecdsa-sha2-nistp521" -> KeyAlgorithm.ECDSA_P521
             else -> KeyAlgorithm.RSA4096
         }
         val k = generateKey(algorithm, name, old.passphrase.ifEmpty { null })

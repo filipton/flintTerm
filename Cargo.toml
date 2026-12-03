@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/ssh-key"]
 members = [
     "crates/term-core",
     "crates/term-alacritty",
@@ -52,3 +53,9 @@ codegen-units = 1
 opt-level = 3
 panic = "unwind"
 strip = "debuginfo"
+
+# A copy of the exact ssh-key russh pins, with one change in
+# src/algorithm/name.rs: it can name `ssh-mldsa44-ed25519`, OpenSSH's
+# post-quantum key, which upstream refuses for having no `@domain`.
+[patch.crates-io]
+ssh-key = { path = "vendor/ssh-key" }

@@ -68,6 +68,32 @@ async fn exec_and_pty_shell() {
     c.disconnect().await;
 }
 
+/// A post-quantum `ssh-mldsa44-ed25519` login, signed here and checked by a
+/// real sshd (OpenSSH 10.6 or later). Set `SSH_TEST_PQ_KEY` to a key of that
+/// type which the test server authorizes; `ssh-keygen -t mldsa44-ed25519`
+/// makes one. Agent forwarding is on so the forwarded agent's signature is
+/// proven by the same server, through `ssh-add -T` on the far side.
+#[tokio::test]
+async fn a_post_quantum_key_logs_in() {
+    let Some(mut opts) = options() else { return };
+    let Some(path) = std::env::var("SSH_TEST_PQ_KEY").ok() else { return };
+    let private_key = std::fs::read_to_string(&path).expect("SSH_TEST_PQ_KEY is readable");
+    let key = russh::keys::decode_secret_key(&private_key, None).unwrap();
+    opts.auth = vec![Auth::Key { private_key, passphrase: None, certificate: None }];
+    opts.agent = Some(ssh_core::AgentKeys { keys: vec![Arc::new(key.clone())], policy: Arc::new(ssh_core::AllowAll) });
+    let c = SshClient::connect(opts, Arc::new(AcceptAll)).await.expect("the server takes the post-quantum key");
+    let (out, status) = c.exec("echo signed-in").await.unwrap();
+    assert_eq!(status, 0);
+    assert!(String::from_utf8_lossy(&out).contains("signed-in"));
+    // `ssh-add -T` asks the agent to sign and verifies the answer itself.
+    let line = key.public_key().to_openssh().unwrap();
+    let cmd = format!("f=$(mktemp) && echo '{line}' > $f && ssh-add -T $f; s=$?; rm -f $f; echo agent-status=$s");
+    let (out, _) = c.exec(&cmd).await.unwrap();
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("agent-status=0"), "{out}");
+    c.disconnect().await;
+}
+
 #[tokio::test]
 async fn bad_key_is_rejected() {
     let Some(mut opts) = options() else { return };
