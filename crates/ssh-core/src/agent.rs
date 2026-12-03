@@ -151,14 +151,7 @@ fn sign(key: &PrivateKey, data: &[u8], flags: u32) -> Option<(String, Vec<u8>)> 
         ssh_key::private::KeypairData::Rsa(rsa) => {
             // OpenSSH clients ask for SHA-2; plain ssh-rsa (SHA-1) is no longer accepted by servers.
             use rsa::pkcs1v15::SigningKey;
-            let big = |m: &ssh_key::Mpint| rsa::BigUint::from_bytes_be(m.as_positive_bytes()?).into();
-            let n: Option<rsa::BigUint> = big(&rsa.public().n());
-            let e: Option<rsa::BigUint> = big(&rsa.public().e());
-            let d: Option<rsa::BigUint> = big(&rsa.private().d());
-            let p: Option<rsa::BigUint> = big(&rsa.private().p());
-            let q: Option<rsa::BigUint> = big(&rsa.private().q());
-            let private = rsa::RsaPrivateKey::from_components(n?, e?, d?, vec![p?, q?]).ok()?;
-            // The rsa crate speaks an older `signature` than ssh-key does; use its own traits here.
+            let private = rsa::PrivateKey::try_from(rsa).ok()?;
             use rsa::signature::{SignatureEncoding as RsaEnc, Signer as RsaSigner};
             if flags & SSH_AGENT_RSA_SHA2_256 != 0 {
                 let sk = SigningKey::<sha2::Sha256>::new(private);

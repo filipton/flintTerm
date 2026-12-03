@@ -107,7 +107,9 @@ impl PtyIo {
     pub fn new(pty: pty::Pty) -> Result<Self, pty::PtyError> {
         pty.set_nonblocking()?;
         let dup = pty.dup_master()?;
-        let fd = AsyncFd::with_interest(dup, Interest::READABLE | Interest::WRITABLE)
+        // SAFETY: `dup` is an OwnedFd the AsyncFd takes over, so it stays open
+        // until the AsyncFd is dropped.
+        let fd = unsafe { AsyncFd::register_with_interest(dup, Interest::READABLE | Interest::WRITABLE) }
             .map_err(|e| pty::PtyError::Invalid(e.to_string()))?;
         Ok(Self { pty: Arc::new(pty), fd: Arc::new(fd), scratch: Vec::new() })
     }

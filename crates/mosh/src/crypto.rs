@@ -7,7 +7,7 @@
 //! the remaining 63 bits are the sequence number.
 
 use aes::Aes128;
-use ocb3::aead::{AeadInPlace, KeyInit};
+use ocb3::aead::{AeadInOut, KeyInit};
 use ocb3::Ocb3;
 
 use crate::MoshError;

@@ -36,7 +36,11 @@ val ndkDirPath: String = System.getenv("ANDROID_NDK_HOME")
 
 android {
     namespace = "dev.flint.term"
-    compileSdk = 37
+    // 37.2 rather than 37: Compose 1.13 refuses to build against anything older
+    // than 37.1. targetSdk is a separate decision and stays where it was.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.flint.term"
@@ -237,7 +241,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // The android.jar stub throws for every org.json call; the real thing lets a
     // unit test read back what the store wrote.
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260814")
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.core.ktx)
     implementation(libs.usb.serial)

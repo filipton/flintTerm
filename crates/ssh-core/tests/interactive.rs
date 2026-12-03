@@ -28,6 +28,8 @@ enum Demands {
     InteractiveOnly,
     /// A key, then a verification code — `publickey,keyboard-interactive`.
     CodeAfterKey,
+    /// The key is refused outright, though keyboard-interactive is still open.
+    KeyRefused,
 }
 
 const PASSWORD: &str = "hunter2";
@@ -85,11 +87,15 @@ impl server::Handler for TestServer {
         })
     }
 
-    async fn auth_publickey(&mut self, _user: &str, _key: &russh::keys::ssh_key::PublicKey) -> Result<ServerAuth, Self::Error> {
+    async fn auth_publickey(&mut self, _user: &str, _key: russh::server::VerifiedPublicKey<'_>) -> Result<ServerAuth, Self::Error> {
         Ok(match self.demands {
             Demands::CodeAfterKey => ServerAuth::Reject {
                 proceed_with_methods: Some(only(MethodKind::KeyboardInteractive)),
                 partial_success: true,
+            },
+            Demands::KeyRefused => ServerAuth::Reject {
+                proceed_with_methods: Some(only(MethodKind::KeyboardInteractive)),
+                partial_success: false,
             },
             _ => ServerAuth::reject(),
         })
@@ -248,22 +254,31 @@ async fn the_stored_password_answers_a_password_prompt_once() {
     assert_eq!(wire.interactive, vec![vec![PASSWORD.to_string()], vec![CODE.to_string()]]);
 }
 
-/// The one shape that cannot be proved end to end from here.
-///
 /// A server that wants a code *after* a key says so by refusing the key with
-/// `partial_success` set, and russh's own server cannot send that packet: it
-/// assigns the flag and then clears it again before replying to a public key
-/// (0.63.2, `server/encrypted.rs`, the `auth_request.partial_success = false`
-/// after each publickey rejection). Only the reply to a keyboard-interactive
-/// response keeps it, which is the wrong half of the exchange.
-///
-/// So this pins the halves either side of that packet: the key really is
-/// offered and refused with keyboard-interactive named as what to do next, and
-/// nobody is asked for a code on the strength of a plain refusal. The decision
-/// on the flag itself is `wants_another_factor`, unit-tested in the crate.
+/// `partial_success` set. russh's own server could not send that until 0.65 (it
+/// cleared the flag again before replying to a public key), so this used to pin
+/// only the halves either side of the packet. Now the whole exchange runs: the
+/// key is accepted as the first factor and the code is asked for once.
+#[tokio::test]
+async fn a_code_is_asked_for_after_the_key() {
+    let (port, wire) = serve(Demands::CodeAfterKey, None).await;
+    let key = ssh_core::keys::generate(KeyAlgorithm::Ed25519, "someone@phone", None).expect("key");
+    let prompter = Scripted::with(&[CODE]);
+    let auth = Auth::Key { private_key: key.private_key, passphrase: None, certificate: None };
+    let client = SshClient::connect(options(port, auth, Some(prompter.clone())), Arc::new(AcceptAll)).await.expect("connect");
+    client.disconnect().await;
+
+    let asked = prompter.asked();
+    assert_eq!(asked.len(), 1, "asked more than once: {asked:?}");
+    assert_eq!(asked[0].0, "Two-factor");
+    assert_eq!(wire.lock().unwrap().interactive, vec![vec![CODE.to_string()]]);
+}
+
+/// A plain refusal of the key, with no `partial_success`, is not a request for
+/// a second factor, and nobody is asked for a code on the strength of it.
 #[tokio::test]
 async fn a_refused_key_alone_asks_nobody_for_a_code() {
-    let (port, _wire) = serve(Demands::CodeAfterKey, None).await;
+    let (port, _wire) = serve(Demands::KeyRefused, None).await;
     let key = ssh_core::keys::generate(KeyAlgorithm::Ed25519, "someone@phone", None).expect("key");
     let prompter = Scripted::with(&[CODE]);
     let auth = Auth::Key { private_key: key.private_key, passphrase: None, certificate: None };

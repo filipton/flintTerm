@@ -18,6 +18,13 @@ SRC=build/libtailscale
 if [ ! -d "$SRC" ]; then
   git clone --depth 1 https://github.com/tailscale/libtailscale "$SRC"
 fi
+# libtailscale's own go.mod trails Tailscale releases, so the tsnet version is
+# pinned here: a fresh clone builds the same Tailscale the last release shipped.
+TAILSCALE_VERSION=v1.106.3
+if ! grep -q "^[[:space:]]*tailscale.com $TAILSCALE_VERSION\$" "$SRC/go.mod"; then
+  echo "pinning tailscale.com $TAILSCALE_VERSION"
+  (cd "$SRC" && go get "tailscale.com@$TAILSCALE_VERSION" && go mod tidy)
+fi
 # Our Android glue (interface list from Java) goes into the clone.
 cp tailscale/android_ifaces.go "$SRC/"
 ABIS=${*:-"arm64-v8a x86_64"}

@@ -17,7 +17,7 @@ use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::rawsession::Limits;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::extensions;
-use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
+use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, SftpHandle, StatusCode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -148,7 +148,7 @@ impl Sftp {
         let handle = self.raw.opendir(path).await?.handle;
         let mut files = Vec::new();
         let read = loop {
-            match self.raw.readdir(handle.as_str()).await {
+            match self.raw.readdir(&handle).await {
                 Ok(name) => files.extend(name.files),
                 Err(SftpError::Status(s)) if s.status_code == StatusCode::Eof => break Ok(()),
                 Err(e) => break Err(e),
@@ -288,7 +288,7 @@ impl Sftp {
         result
     }
 
-    async fn pump_reads<W>(&self, handle: &str, out: &mut W, total: Option<u64>, progress: Option<&Progress>) -> Result<u64, SshError>
+    async fn pump_reads<W>(&self, handle: &SftpHandle, out: &mut W, total: Option<u64>, progress: Option<&Progress>) -> Result<u64, SshError>
     where
         W: AsyncWrite + Unpin,
     {
@@ -303,7 +303,7 @@ impl Sftp {
             // the end, so do not queue fifteen more behind it. If the file grew,
             // the queue drains and the next pass asks again.
             while inflight.len() < READ_AHEAD && (inflight.is_empty() || total.is_none_or(|t| next <= t)) {
-                inflight.push(tokio::spawn(read_chunk(self.raw.clone(), handle.to_owned(), next, len)));
+                inflight.push(tokio::spawn(read_chunk(self.raw.clone(), handle.clone(), next, len)));
                 next += len as u64;
             }
             let chunk = settle(inflight.pop().expect("queue was just filled")).await?;
@@ -341,12 +341,12 @@ impl Sftp {
         Ok(done)
     }
 
-    async fn pump_writes<R>(&self, handle: &str, input: &mut R, total: Option<u64>, progress: Option<&Progress>, sync: bool) -> Result<u64, SshError>
+    async fn pump_writes<R>(&self, handle: &SftpHandle, input: &mut R, total: Option<u64>, progress: Option<&Progress>, sync: bool) -> Result<u64, SshError>
     where
         R: AsyncRead + Unpin,
     {
         let len = self.limits.write_len.map_or_else(
-            || MAX_PACKET.saturating_sub(WRITE_OVERHEAD + handle.len() as u32),
+            || MAX_PACKET.saturating_sub(WRITE_OVERHEAD + handle.as_bytes().len() as u32),
             |l| l.min(MAX_PACKET as u64) as u32,
         );
         let mut buf = vec![0u8; len.max(1) as usize];
@@ -366,7 +366,7 @@ impl Sftp {
                 settle(pending.pop().expect("queue is full")).await?;
             }
             let raw = self.raw.clone();
-            let (handle, data) = (handle.to_owned(), buf[..n].to_vec());
+            let (handle, data) = (handle.clone(), buf[..n].to_vec());
             pending.push(tokio::spawn(async move { raw.write(handle, done, data).await.map(|_| ()) }));
             done += n as u64;
             if let Some(p) = progress {
@@ -395,12 +395,12 @@ struct Chunk {
 
 /// Read `len` bytes at `offset`, asking again for the rest when the server
 /// answers with less. Shorter than `len` only at the end of the file.
-async fn read_chunk(raw: Arc<RawSftpSession>, handle: String, offset: u64, len: u32) -> Result<Chunk, SftpError> {
+async fn read_chunk(raw: Arc<RawSftpSession>, handle: SftpHandle, offset: u64, len: u32) -> Result<Chunk, SftpError> {
     let mut data: Vec<u8> = Vec::new();
     let mut first = None;
     while (data.len() as u32) < len {
         let want = len - data.len() as u32;
-        match raw.read(handle.as_str(), offset + data.len() as u64, want).await {
+        match raw.read(&handle, offset + data.len() as u64, want).await {
             // An empty answer is not allowed, but looping on one would never end.
             Ok(reply) if reply.data.is_empty() => break,
             Ok(mut reply) => {
@@ -526,6 +526,11 @@ mod tests {
 
     struct Server(Arc<Mutex<State>>);
 
+    /// Handles are opaque bytes on the wire; this server makes them from paths.
+    fn utf8(bytes: impl AsRef<[u8]>) -> String {
+        String::from_utf8(bytes.as_ref().to_vec()).unwrap()
+    }
+
     fn ok(id: u32) -> Status {
         Status { id, status_code: StatusCode::Ok, error_message: "Ok".into(), language_tag: "en-US".into() }
     }
@@ -570,15 +575,16 @@ mod tests {
                 return Err(StatusCode::NoSuchFile);
             }
             s.open_handles += 1;
-            Ok(Handle { id, handle: filename })
+            Ok(Handle { id, handle: filename.into() })
         }
 
-        async fn close(&mut self, id: u32, _: String) -> Result<Status, StatusCode> {
+        async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, StatusCode> {
             self.0.lock().unwrap().open_handles -= 1;
             Ok(ok(id))
         }
 
-        async fn read(&mut self, id: u32, handle: String, offset: u64, len: u32) -> Result<Data, StatusCode> {
+        async fn read(&mut self, id: u32, handle: SftpHandle, offset: u64, len: u32) -> Result<Data, StatusCode> {
+            let handle = utf8(handle);
             let delay = self.0.lock().unwrap().read_delay;
             tokio::time::sleep(delay).await;
             let mut s = self.0.lock().unwrap();
@@ -599,7 +605,8 @@ mod tests {
             Ok(Data { id, data: file[start..end].to_vec() })
         }
 
-        async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<Status, StatusCode> {
+        async fn write(&mut self, id: u32, handle: SftpHandle, offset: u64, data: Vec<u8>) -> Result<Status, StatusCode> {
+            let handle = utf8(handle);
             let mut s = self.0.lock().unwrap();
             let file = s.files.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
             let end = offset as usize + data.len();
@@ -631,10 +638,11 @@ mod tests {
             let mut s = self.0.lock().unwrap();
             s.listed = false;
             s.open_handles += 1;
-            Ok(Handle { id, handle: path })
+            Ok(Handle { id, handle: path.into() })
         }
 
-        async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, StatusCode> {
+        async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, StatusCode> {
+            let handle = utf8(handle);
             let mut s = self.0.lock().unwrap();
             if s.listed {
                 return Err(StatusCode::Eof);

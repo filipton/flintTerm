@@ -371,7 +371,9 @@ impl Worker {
         };
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         Ok(Worker {
-            tun: AsyncFd::new(tun)?,
+            // SAFETY: `TunFd` owns its descriptor and closes it only when dropped,
+            // which the AsyncFd does after deregistering it.
+            tun: unsafe { AsyncFd::register(tun) }?,
             device,
             iface,
             sockets,

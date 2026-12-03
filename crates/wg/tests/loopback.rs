@@ -8,7 +8,7 @@ use wg_tunnel::config::encode_key;
 use wg_tunnel::{Tunnel, WgConfig};
 
 fn keypair() -> ([u8; 32], [u8; 32]) {
-    let secret = boringtun::x25519::StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let secret = boringtun::x25519::StaticSecret::from(rand::random::<[u8; 32]>());
     let public = boringtun::x25519::PublicKey::from(&secret);
     (secret.to_bytes(), public.to_bytes())
 }

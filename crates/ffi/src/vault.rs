@@ -24,7 +24,6 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rand::RngCore;
 
 use crate::CoreError;
 
@@ -56,8 +55,8 @@ pub fn seal_vault(passphrase: String, plaintext: Vec<u8>) -> Result<Vec<u8>, Cor
     }
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::fill(&mut salt);
+    rand::fill(&mut nonce);
 
     let mut header = Vec::with_capacity(HEADER_LEN);
     header.extend_from_slice(MAGIC);
@@ -69,7 +68,7 @@ pub fn seal_vault(passphrase: String, plaintext: Vec<u8>) -> Result<Vec<u8>, Cor
 
     let key = derive(passphrase.as_bytes(), &salt, M_COST_KIB, T_COST, P_COST)?;
     let sealed = XChaCha20Poly1305::new((&key).into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plaintext, aad: &header })
+        .encrypt(&XNonce::from(nonce), Payload { msg: &plaintext, aad: &header })
         .map_err(|_| CoreError::Other("could not encrypt the backup".into()))?;
 
     let mut out = header;
@@ -98,7 +97,7 @@ pub fn open_vault(passphrase: String, sealed: Vec<u8>) -> Result<Vec<u8>, CoreEr
 
     let key = derive(passphrase.as_bytes(), salt, m_cost, t_cost, p_cost)?;
     XChaCha20Poly1305::new((&key).into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: body, aad: header })
+        .decrypt(&XNonce::try_from(nonce).map_err(|_| CoreError::NotAVault)?, Payload { msg: body, aad: header })
         .map_err(|_| CoreError::WrongPassphrase)
 }
 

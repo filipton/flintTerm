@@ -6,8 +6,8 @@ license.workspace = true
 description = "Independent client implementation of mosh's State Synchronization Protocol"
 
 [dependencies]
-aes = "0.8"
-ocb3 = "0.1"
+aes = "0.9"
+ocb3 = "0.2"
 flate2 = "1"
 thiserror.workspace = true
 log.workspace = true

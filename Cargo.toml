@@ -32,19 +32,19 @@ tun2ssh = { path = "crates/tun2ssh" }
 pty = { path = "crates/pty" }
 
 alacritty_terminal = "0.26"
-russh = { version = "0.63", default-features = false }
-russh-sftp = "2.4"
+russh = { version = "0.65", default-features = false }
+russh-sftp = "4.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs"] }
-uniffi = "0.32"
-nix = { version = "0.31", features = ["term", "process", "fs", "signal", "poll"] }
+uniffi = "0.33"
+nix = { version = "0.32", features = ["term", "process", "fs", "signal", "poll"] }
 libc = "0.2"
 log = "0.4"
 regex = "1"
 android_logger = "0.15"
 thiserror = "2"
-parking_lot = "0.12"
+parking_lot = "0.13"
 bytes = "1"
-rand = "0.9"
+rand = "0.10"
 unicode-width = "0.2"
 
 [profile.release]

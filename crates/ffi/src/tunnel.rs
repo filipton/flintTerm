@@ -217,7 +217,7 @@ pub fn tunnel_resolve(id: String, name: String) -> Result<ProbeResult, CoreError
 /// Fresh Curve25519 key pair for building a config in-app.
 #[uniffi::export]
 pub fn wg_generate_keypair() -> WgKeyPair {
-    let secret = boringtun::x25519::StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let secret = boringtun::x25519::StaticSecret::from(rand::random::<[u8; 32]>());
     let public = boringtun::x25519::PublicKey::from(&secret);
     WgKeyPair {
         private_key: wg_tunnel::config::encode_key(&secret.to_bytes()),
